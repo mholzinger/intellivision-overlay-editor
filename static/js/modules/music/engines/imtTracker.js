@@ -84,19 +84,12 @@ export class ImtTracker extends MusicEngine {
     static formatName    = 'IMT (Intellivision Music Tracker)';
     static formatSlug    = 'imt-tracker';
     static channelCount  = 6;
+    static playbackFramerate = 60;
     static supportsDrums = true;   // drums are per-channel DRM events, not a separate lane
 
-    /** Auto-detect helper for musicEditor's engine sniffer. IMT is
-     *  distinguished from Chevallier original by the 4-DECLE header
-     *  (the demo songs always include @@instr / @@drums labels) and from
-     *  ZMUS by the presence of NOTES() macro calls. */
+    /** Detect an IMT song header with either NOTES or packed NPK.Note events. */
     static looksLike(text) {
-        if (!PROC_START_RE.test(text)) return false;
-        if (!/NOTES\(/i.test(text)) return false;
-        // The IMT header references both @@instr and @@drums labels — these
-        // are the IMT-only structures. Chevallier's header is just
-        // (speed, flags, @@patterns) and has no instr/drums sections.
-        return /@@instr\b/i.test(text) && /@@drums\b/i.test(text);
+        return this._findFirstSongProc(text.replace(/\r/g, '').split('\n')) !== null;
     }
 
     static parse(text) {
@@ -196,7 +189,7 @@ export class ImtTracker extends MusicEngine {
                 let loopStartTick = 0;
                 for (let i = 0; i < Math.max(0, target); i++) {
                     const p = patterns[patternEntries[i].index];
-                    if (p) loopStartTick += p.length;
+                    if (p) loopStartTick += p.length * speedFrames;
                 }
                 if (loopBodyStart == null) loopBodyStart = loopStartTick;
                 song.controls.push({ tick: currentTick, type: 'JUMP', target: 'loop' });
@@ -231,8 +224,8 @@ export class ImtTracker extends MusicEngine {
             // its header. PROCs that hold pure instrument/drum global tables
             // (envelopes, DRUM() macros) get skipped — we want the song.
             const hasNotes = bodyLines.some(l => NOTES_RE.test(l) || NPK_NOTE_RE.test(l));
-            const hasInstr = bodyLines.some(l => /@@instr\b/i.test(l));
-            if (hasNotes && hasInstr) {
+            const header = this._splitDecle(bodyLines.find(l => DECLE_RE.test(l)) || '');
+            if (hasNotes && header.length >= 4 && /^@@instr$/i.test(header[2])) {
                 return { name: startName, body: bodyLines.map((text, idx) => ({ text, originalIdx: idx })) };
             }
             i = bodyEnd;
@@ -287,6 +280,7 @@ export class ImtTracker extends MusicEngine {
     static _decodePatternChannel(body, startIdx, speedFrames = 1) {
         const out = [];
         let offsetTick = 0;
+        let heldPitch = null;
 
         // Process one decoded event (NOTE / DRM / NUL) — shared between the
         // NOTES() and NPK.Note() macros. Multiplies the L (row count) by
@@ -298,6 +292,7 @@ export class ImtTracker extends MusicEngine {
             if (!decoded) return;
             const lengthTicks = (decoded.length + 1) * speedFrames;
             if (decoded.kind === 'NOTE') {
+                heldPitch = decoded.pitch;
                 out.push({
                     kind:       'NOTE',
                     offsetTick,
@@ -307,6 +302,7 @@ export class ImtTracker extends MusicEngine {
                     instr:      decoded.instr,
                 });
             } else if (decoded.kind === 'DRM') {
+                heldPitch = null;
                 out.push({
                     kind:       'DRM',
                     offsetTick,
@@ -314,8 +310,13 @@ export class ImtTracker extends MusicEngine {
                     volume:     decoded.volume,
                     instr:      decoded.instr,
                 });
-            } else if (decoded.kind === 'NUL') {
-                if (out.length > 0) out[out.length - 1].lengthTicks += lengthTicks;
+            } else if (decoded.kind === 'NUL' && decoded.volume > 0 && heldPitch !== null) {
+                const last = out.at(-1);
+                if (last.offsetTick + last.lengthTicks === offsetTick && last.volume === decoded.volume) {
+                    last.lengthTicks += lengthTicks;
+                } else {
+                    out.push({ kind: 'NOTE', offsetTick, lengthTicks, pitch: heldPitch, volume: decoded.volume, instr: decoded.instr });
+                }
             }
             offsetTick += lengthTicks;
         };
@@ -454,9 +455,8 @@ export class ImtTracker extends MusicEngine {
         // rate so song-stored durations (already in 60Hz frames) map to
         // real seconds correctly. Web Audio events carry timeSec in
         // real seconds either way, so the synth doesn't notice.
-        const IMT_FRAMERATE = 60;
         const events = [];
-        const tickSec = 1 / IMT_FRAMERATE;
+        const tickSec = 1 / this.playbackFramerate;
         const loop = this.getLoopInfo(song);
 
         const noteToEvent = (note, startTick) => {

@@ -79,6 +79,7 @@ export class MusicEditor {
         PianoRoll.setSong(this.song);
         PianoRoll.setEditorCallbacks({
             onCellClick:        (tick, midi, isDrumLane, shiftKey, drumChannel) => this.handleCellClick(tick, midi, isDrumLane, shiftKey, drumChannel),
+            getActiveChannel:   () => this.currentChannel,
             onSeek:             (tick) => this.handleSeek(tick),
             onNoteHover:        (info) => this._showHoverInfo(info),
             onSelectionChange:  (sel)  => this._updatePlayButton(sel),
@@ -130,6 +131,7 @@ export class MusicEditor {
     static setChannel(channel) {
         this.currentChannel = channel;
         this._syncEditControls();
+        if (this.engine === ImtTracker) PianoRoll.render();
     }
 
     /** Toggle mute on a channel. Independent of solo (a channel can be both
@@ -280,8 +282,11 @@ export class MusicEditor {
 
     /** Refresh active-state on the channel/instrument/drum buttons + enable/disable groups. */
     static _syncEditControls() {
+        const isImt = this.engine === ImtTracker;
+        if (isImt && this.currentChannel >= ImtTracker.channelCount) this.currentChannel = 0;
         document.querySelectorAll('.music-channel-btn').forEach(btn => {
             const ch = parseInt(btn.dataset.channel);
+            if (ch < 3) btn.textContent = isImt ? 'ABC'[ch] : String(ch + 1);
             btn.classList.toggle('active', ch === this.currentChannel);
             btn.classList.toggle('muted', this.mutedChannels.has(ch));
             btn.classList.toggle('soloed', this.soloedChannels.has(ch));
@@ -292,17 +297,22 @@ export class MusicEditor {
         document.querySelectorAll('.music-drum-btn').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.drum === this.currentDrum);
         });
-        const isDrumChannel = this.currentChannel === 3 || this.currentChannel === 7;
+        const isDrumChannel = !isImt && (this.currentChannel === 3 || this.currentChannel === 7);
         const instGroup = document.getElementById('music-instrument-group');
         const drumGroup = document.getElementById('music-drum-group');
         if (instGroup) instGroup.classList.toggle('disabled', isDrumChannel);
-        if (drumGroup) drumGroup.classList.toggle('disabled', !isDrumChannel);
+        if (drumGroup) drumGroup.classList.toggle('disabled', !isImt && !isDrumChannel);
         // ECS UI visibility — auto-show when the song uses 8-channel format
-        const isEcs = (this.song?.channelCount || 0) >= 8;
+        const isEcs = !isImt && (this.song?.channelCount || 0) >= 8;
+        const imtGroup = document.getElementById('music-imt-channels');
+        const baseDrums = document.getElementById('music-base-drums');
+        if (imtGroup) imtGroup.style.display = isImt ? 'inline-flex' : 'none';
+        if (baseDrums) baseDrums.style.display = isImt ? 'none' : '';
         const ecsGroup = document.getElementById('music-ecs-channels');
         if (ecsGroup) ecsGroup.style.display = isEcs ? 'inline-flex' : 'none';
         const ecsBtn = document.getElementById('music-ecs-toggle');
         if (ecsBtn) {
+            ecsBtn.style.display = isImt ? 'none' : '';
             ecsBtn.textContent = isEcs ? '− ECS' : '+ ECS';
             ecsBtn.classList.toggle('active', isEcs);
         }
@@ -348,7 +358,7 @@ export class MusicEditor {
         if (isDrumLane) {
             const targetCh = drumChannel ?? 3;
             if (this.currentChannel !== targetCh) this.setChannel(targetCh);
-        } else if (this.currentChannel === 3 || this.currentChannel === 7) {
+        } else if (this.engine !== ImtTracker && (this.currentChannel === 3 || this.currentChannel === 7)) {
             // Click in melody area while drums were active → fall back to ch 1
             this.setChannel(0);
         }
@@ -376,7 +386,7 @@ export class MusicEditor {
         // same tick would silently drop all but the first at export. Enforce
         // that here: same pitch toggles off, different pitch REPLACES.
         const existingIdx = this.song.notes.findIndex(n =>
-            n.channel === ch && n.startTick === tick && n.pitch != null
+            n.channel === ch && n.startTick === tick && (n.pitch != null || this.engine === ImtTracker)
         );
         if (existingIdx >= 0) {
             const existing = this.song.notes[existingIdx];
@@ -387,6 +397,7 @@ export class MusicEditor {
                 const newName = this._midiToName(midi);
                 existing.pitch      = midi;
                 existing.instrument = this.currentInstrument;
+                existing.drum       = null;
                 UIManager.showStatus(
                     `Ch${ch + 1}: replaced ${oldName} with ${newName} (1 note per channel per tick — PSG is mono)`,
                     'info'
@@ -495,6 +506,26 @@ export class MusicEditor {
     /** Cycle through drum types on repeated clicks: empty→M1→M2→M3→delete.
      *  @param channel - 3 for base PSG drums, 7 for ECS drums. */
     static _toggleDrumAt(tick, channel = 3) {
+        if (this.engine === ImtTracker) {
+            const index = this.song.notes.findIndex(note => note.channel === channel && note.startTick === tick);
+            const note = this.song.notes[index];
+            if (note?.drum === this.currentDrum) {
+                this.song.notes.splice(index, 1);
+                return;
+            }
+            this._trimPriorNoteAt(channel, tick);
+            const hit = {
+                startTick: tick,
+                durationTicks: note?.durationTicks ?? this.engine.tempoAt(this.song, tick),
+                channel,
+                pitch: null,
+                instrument: null,
+                drum: this.currentDrum,
+            };
+            if (note) this.song.notes[index] = hit;
+            else this.song.notes.push(hit);
+            return;
+        }
         const CYCLE = ['M1', 'M2', 'M3'];
         const existing = this.song.notes.findIndex(n =>
             n.channel === channel && n.startTick === tick
@@ -659,12 +690,13 @@ export class MusicEditor {
         const detectedSlug = this._detectEngineSlug(text);
         const targetEngine = (detectedSlug && ENGINES[detectedSlug]) || this.engine;
         const switched = targetEngine !== this.engine;
-        if (switched) {
-            this.engine = targetEngine;
-            this._renderEngineSelector();
-        }
         try {
-            this._loadNewSong(targetEngine.parse(text));
+            const song = targetEngine.parse(text);
+            if (switched) {
+                this.engine = targetEngine;
+                this._renderEngineSelector();
+            }
+            this._loadNewSong(song);
             if (switched) {
                 UIManager.showStatus(
                     `Switched to ${targetEngine.formatName} — ${sourceLabel} is in that format.`,
@@ -713,12 +745,15 @@ export class MusicEditor {
      * effect on subsequent plays.
      */
     static _loadNewSong(song) {
+        this._loopRequested = false;
         if (PsgSynth.isPlaying()) {
             PsgSynth.stop();
         }
         this.isPlaying = false;
+        this.playbackStartTick = 0;
         this._updatePlayButton();
         PianoRoll.setFollowMode(false);
+        PianoRoll.clearSelection();
         PianoRoll.setLoopInfo(null);
         Minimap.setLoopInfo(null);
         this.song = song;
@@ -757,10 +792,7 @@ export class MusicEditor {
         if (!ENGINES[slug]) return;
         this.engine = ENGINES[slug];
         // Phase 5+: offer to convert current song to new engine.
-        this.song = this.engine.defaultSong();
-        PianoRoll.setSong(this.song);
-        Minimap.setSong(this.song);
-        this._updateStatusLine();
+        this._loadNewSong(this.engine.defaultSong());
     }
 
     // ── Toolbar actions (all are Phase 0 stubs) ────────────────────────────
@@ -1091,6 +1123,8 @@ export class MusicEditor {
         }
 
         const selection = PianoRoll.getSelection();
+        const framerate = this.engine.playbackFramerate ?? 50;
+        const tickSec = 1 / framerate;
         let events, totalTicks, playheadOffset = 0, loopForVisual = null, useFollowMode;
 
         if (selection) {
@@ -1099,8 +1133,7 @@ export class MusicEditor {
             // and skip looping/follow-scroll so the user keeps the selected
             // region visible. We also annotate the playhead callback so the
             // line moves through the selection at its real screen position.
-            const all = this.engine.toPlaybackEvents(this.song, 50, 1);
-            const tickSec = 1 / 50;
+            const all = this.engine.toPlaybackEvents(this.song, framerate, 1);
             const startSec = selection.start * tickSec;
             const endSec   = selection.end   * tickSec;
             events = all
@@ -1115,7 +1148,7 @@ export class MusicEditor {
         } else {
             // ── Full-song playback (with loop expansion if enabled) ────────
             const loops = this.loopEnabled ? this.LOOP_COUNT : 1;
-            events     = this.engine.toPlaybackEvents(this.song, 50, loops)
+            events     = this.engine.toPlaybackEvents(this.song, framerate, loops)
                             .filter(e => this.isChannelAudible(e.channel));
             totalTicks = this.engine.getPlaybackTicks
                 ? this.engine.getPlaybackTicks(this.song, loops)
@@ -1132,7 +1165,6 @@ export class MusicEditor {
             // so the first one plays immediately, and tell the playhead
             // callback to display them at their real song position.
             if (this.playbackStartTick > 0) {
-                const tickSec = 1 / 50;
                 const startSec = this.playbackStartTick * tickSec;
                 events = events
                     .filter(e => e.timeSec >= startSec)
@@ -1177,7 +1209,7 @@ export class MusicEditor {
                     this.playbackStartTick = 0;
                 }
             }
-        });
+        }, framerate);
         this.isPlaying = true;
         this._updatePlayButton();
     }
@@ -1238,18 +1270,21 @@ export class MusicEditor {
     }
 
     /**
-     * Open a file picker, load a .intvmusic.json project, switch engines if
-     * needed, and replace the current song. Round-trips with saveProject().
+     * Open a song source or a saved Music Studio project.
      */
     static loadProject() {
         const input = document.createElement('input');
         input.type = 'file';
-        input.accept = '.json,application/json';
+        input.accept = '.asm,.bas,.json,application/json';
         input.onchange = async () => {
             const file = input.files?.[0];
             if (!file) return;
             try {
                 const text = await file.text();
+                if (/\.(asm|bas)$/i.test(file.name)) {
+                    this._parseWithDetect(text, file.name);
+                    return;
+                }
                 const payload = JSON.parse(text);
 
                 if (payload.fileType !== 'intv-music-project') {
@@ -1268,14 +1303,11 @@ export class MusicEditor {
                 // Switch engine if the project's engine differs from the active one.
                 const wantedEngine = payload.engine || payload.song.engine || 'intybasic';
                 if (ENGINES[wantedEngine] && ENGINES[wantedEngine] !== this.engine) {
-                    this.setEngine(wantedEngine);
+                    this.engine = ENGINES[wantedEngine];
+                    this._renderEngineSelector();
                 }
 
-                this.stop();
-                this.song = payload.song;
-                PianoRoll.setSong(this.song);
-                this._updateStatusLine();
-                this._updatePlayButton();
+                this._loadNewSong(payload.song);
             } catch (e) {
                 console.error('MusicEditor.loadProject failed:', e);
                 alert('Failed to load project — see browser console for details.');
@@ -1296,13 +1328,14 @@ export class MusicEditor {
             const btnLabel = btn?.textContent;
             if (btn) { btn.disabled = true; btn.textContent = '⏳ Rendering…'; }
 
-            const events     = this.engine.toPlaybackEvents(this.song, 50, 1)
+            const framerate = this.engine.playbackFramerate ?? 50;
+            const events     = this.engine.toPlaybackEvents(this.song, framerate, 1)
                                     .filter(e => this.isChannelAudible(e.channel));
             const totalTicks = this.engine.getPlaybackTicks
                 ? this.engine.getPlaybackTicks(this.song, 1)
                 : this.engine.getTotalTicks(this.song);
 
-            const buffer = await PsgSynth.renderToBuffer(events, totalTicks);
+            const buffer = await PsgSynth.renderToBuffer(events, totalTicks, framerate);
             const blob   = audioBufferToWav(buffer);
             const name   = this.song.name || this.song.title || 'untitled-song';
             downloadBlob(blob, `${slugifyFilename(name)}.wav`);
@@ -1637,7 +1670,7 @@ export class MusicEditor {
         const ch   = this.currentChannel;
 
         // Don't add melody notes if a drum channel is selected (3 or 7)
-        if (ch === 3 || ch === 7) return;
+        if (this.engine !== ImtTracker && (ch === 3 || ch === 7)) return;
 
         // Preview: play a short blip so the user hears the note
         this._previewNote(midi);
@@ -1711,7 +1744,7 @@ export class MusicEditor {
         const label  = this.song?.label || '(unnamed)';
         const totalTicks = this.engine.getTotalTicks?.(this.song) ?? 0;
 
-        const framerate = 50;   // IntyBASIC MUSIC = 50 ticks/sec (manual.txt:1228)
+        const framerate = this.engine.playbackFramerate ?? 50;
         const totalSec  = totalTicks / framerate;
         const fmt = (sec) => {
             const m = Math.floor(sec / 60);

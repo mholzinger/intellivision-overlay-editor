@@ -193,7 +193,7 @@
                 <button class="btn btn-secondary btn-sm" onclick="musicExportPlayable('single')" data-tooltip="Download a single, compile-ready .bas file — splash screen + player wiring + the MUSIC data inlined between comment fences. Easiest path from edit to ROM.">📦 Export .bas</button>
                 <button class="btn btn-secondary btn-sm" onclick="musicExportPlayable('bundle')" data-tooltip="Download a ZIP with main.bas + song.bas + README. Engine wiring and song data live in separate files, so you can drop just the song .bas into your own game and INCLUDE it.">🗂️ Export Bundle</button>
                 <button class="btn btn-secondary btn-sm" onclick="musicSaveProject()" data-tooltip="Save the current song + active engine to a .intvmusic.json project file (downloads to your computer). Pairs with 📂 Load.">💾 Save</button>
-                <button class="btn btn-secondary btn-sm" onclick="musicLoadProject()" data-tooltip="Open a .intvmusic.json project file previously saved from this editor. Switches engine automatically if the project was saved under a different one.">📂 Load</button>
+                <button class="btn btn-secondary btn-sm" onclick="musicLoadProject()" data-tooltip="Open an IMT .asm file, an IntyBASIC .bas file, or a saved .intvmusic.json project.">📂 Load</button>
                 <button class="btn btn-secondary btn-sm" onclick="musicDownloadWav()" data-tooltip="Render the full song (one iteration, mute/solo honored) to a 16-bit PCM WAV file and download. Plays through the same Web Audio synth as the preview.">💾 WAV</button>
                 <button class="btn btn-info btn-sm" onclick="openAudioPrimer()" data-tooltip="Intellivision audio concepts for beginners — PSG channels, instruments, drums, tempo, looping">📖 Audio Primer</button>
                 <div class="music-demos-dropdown" style="position:relative; display:inline-block;">
@@ -2767,7 +2767,12 @@
                         <button class="music-channel-btn active" data-channel="0" onclick="musicSetChannel(0)" data-tooltip="Channel 1 — melody (blue)" style="--ch-color:#4a90d9;">1</button>
                         <button class="music-channel-btn"        data-channel="1" onclick="musicSetChannel(1)" data-tooltip="Channel 2 — melody (green)" style="--ch-color:#5cb85c;">2</button>
                         <button class="music-channel-btn"        data-channel="2" onclick="musicSetChannel(2)" data-tooltip="Channel 3 — melody (orange) — typically bass when Z is used" style="--ch-color:#d97a4a;">3</button>
-                        <button class="music-channel-btn"        data-channel="3" onclick="musicSetChannel(3)" data-tooltip="Drum channel (purple). Pitch is ignored — click anywhere in the drum strip." style="--ch-color:#c060c0;">Drums</button>
+                        <button id="music-base-drums" class="music-channel-btn" data-channel="3" onclick="musicSetChannel(3)" data-tooltip="Drum channel (purple). Pitch is ignored — click anywhere in the drum strip." style="--ch-color:#c060c0;">Drums</button>
+                        <span id="music-imt-channels" class="music-ecs-group" style="display:none;">
+                            <button class="music-channel-btn" data-channel="3" onclick="musicSetChannel(3)" style="--ch-color:#c060c0;">D</button>
+                            <button class="music-channel-btn" data-channel="4" onclick="musicSetChannel(4)" style="--ch-color:#48b8c0;">E</button>
+                            <button class="music-channel-btn" data-channel="5" onclick="musicSetChannel(5)" style="--ch-color:#bcc850;">F</button>
+                        </span>
                         <span id="music-ecs-channels" class="music-ecs-group" style="display:none;">
                             <span class="music-edit-divider">|</span>
                             <span class="music-edit-sublabel">ECS:</span>

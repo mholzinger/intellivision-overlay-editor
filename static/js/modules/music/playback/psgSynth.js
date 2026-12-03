@@ -58,7 +58,7 @@ export class PsgSynth {
      * @param {number} totalTicks       - song length in ticks (for end-of-song detection)
      * @param {function(number):void} onTick - playhead callback
      */
-    static play(events, totalTicks, onTick) {
+    static play(events, totalTicks, onTick, framerate = this.framerate) {
         this._ensureContext();
         // Detach the previous session's callback BEFORE the teardown stop().
         // Otherwise stop()'s onPlayheadTick(null) call would fire the OLD
@@ -72,7 +72,7 @@ export class PsgSynth {
 
         const startTime = this.ctx.currentTime + 0.05;   // tiny buffer for scheduling
         this._startedAt = startTime;
-        const tickSec = 1 / this.framerate;
+        const tickSec = 1 / framerate;
 
         // Schedule every event ahead of time.
         for (const ev of events) {
@@ -87,7 +87,7 @@ export class PsgSynth {
         this._endsAt = startTime + (totalTicks * tickSec);
 
         // Start playhead animation
-        this._tick(totalTicks);
+        this._tick(totalTicks, framerate);
     }
 
     /** Stop all currently-scheduled and currently-sounding voices. */
@@ -199,9 +199,9 @@ export class PsgSynth {
      * temporarily redirect ctx/masterGain/noiseBuffer to an OfflineAudioContext,
      * run the scheduler, then restore. Returns the rendered AudioBuffer.
      */
-    static async renderToBuffer(events, totalTicks) {
+    static async renderToBuffer(events, totalTicks, framerate = this.framerate) {
         const sampleRate = 44100;
-        const tickSec = 1 / this.framerate;
+        const tickSec = 1 / framerate;
         const totalDur = (totalTicks * tickSec) + 0.5;  // pad for tails / releases
 
         const offlineCtx = new OfflineAudioContext(
@@ -244,11 +244,11 @@ export class PsgSynth {
     }
 
     /** Animation loop — calls onPlayheadTick with the current tick position. */
-    static _tick(totalTicks) {
+    static _tick(totalTicks, framerate) {
         const step = () => {
             if (this._stopRequested) return;
             const t = this.ctx.currentTime - this._startedAt;
-            const currentTick = Math.max(0, t * this.framerate);
+            const currentTick = Math.max(0, t * framerate);
 
             if (this.onPlayheadTick) this.onPlayheadTick(currentTick);
 

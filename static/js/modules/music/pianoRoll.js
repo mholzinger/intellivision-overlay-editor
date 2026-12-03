@@ -723,6 +723,8 @@ export class PianoRoll {
             if (x + w < KEYBOARD_WIDTH || x > width) continue;
 
             const isDrum = note.drum !== null && note.drum !== undefined;
+            if (isDrum && this.song.engine === 'imt-tracker' &&
+                note.channel !== (this.editorCallbacks.getActiveChannel?.() ?? 0)) continue;
             const color = this.CHANNEL_COLORS[note.channel] || this.CHANNEL_COLORS[0];
             // Dim muted / non-soloed channels so the mixer state is visible
             ctx.globalAlpha = this._isChannelAudible(note.channel) ? 1 : 0.25;
@@ -878,7 +880,8 @@ export class PianoRoll {
         const isBaseDrum = y >= baseDrumY;
         const isEcsDrum  = this.hasEcs && !isBaseDrum && y >= ecsDrumY;
         const isDrumLane = isBaseDrum || isEcsDrum;
-        const drumChannel = isEcsDrum ? 7 : (isBaseDrum ? 3 : null);
+        const baseDrumChannel = this.song?.engine === 'imt-tracker' ? (this.editorCallbacks.getActiveChannel?.() ?? 0) : 3;
+        const drumChannel = isEcsDrum ? 7 : (isBaseDrum ? baseDrumChannel : null);
 
         const tickStep = this.song?.ticksPerNote || 1;
         const rawTick = this._xToTick(x);
@@ -1000,7 +1003,7 @@ export class PianoRoll {
             if (this.song?.notes && this.editorCallbacks.onNoteHover) {
                 const hit = this.song.notes.find(n => {
                     if (n.startTick > cell.tick || n.startTick + (n.durationTicks || 1) <= cell.tick) return false;
-                    if (cell.isDrumLane) return n.channel === cell.drumChannel;
+                    if (cell.isDrumLane) return n.drum && n.channel === cell.drumChannel;
                     return n.pitch === cell.midi;
                 });
                 const drumLabel = cell.drumChannel === 7 ? 'ECS drums' : 'drums';
