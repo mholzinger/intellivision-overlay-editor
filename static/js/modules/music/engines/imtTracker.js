@@ -132,8 +132,9 @@ export class ImtTracker extends MusicEngine {
         // array of { offsetTick, lengthTicks, pitch (MIDI) | drum | sustain, volume }.
         // We pass `speed` so the decoder can convert row-based note lengths
         // into per-frame ticks (each "row" of the tracker takes `speed`
-        // frames at 60Hz on real hardware).
-        const speedFrames = Math.max(1, speed);
+        // frames at 60Hz on real hardware). The engine reloads the counter
+        // with speed and advances the next row only once it drops below zero.
+        const speedFrames = speed + 1;
         const patternNotes = patterns.map(p => p.chLabels.map(lbl => {
             // The silence-sentinel label is a documented placeholder meaning
             // "this channel produces no audible content for this pattern".
@@ -151,6 +152,7 @@ export class ImtTracker extends MusicEngine {
         song.ticksPerNote = speedFrames;
         song.channelCount = 6;
         song.metadata.imtSpeed = speed;
+        song.metadata.imtPatternCount = patterns.length;
         song.metadata.imtSourceLabels = {
             patterns: patternsLabel,
             instr:    instrLabel,
@@ -159,18 +161,22 @@ export class ImtTracker extends MusicEngine {
 
         let currentTick = 0;
         let loopBodyStart = null;
+        const clippedPatterns = new Set();
 
         for (const entry of sequence) {
             if (entry.kind === 'PATTERN') {
                 const pat = patterns[entry.index];
                 if (!pat) continue;
                 const notes = patternNotes[entry.index];
+                const patternTicks = pat.length * speedFrames;
                 for (let ch = 0; ch < 6; ch++) {
                     for (const n of (notes[ch] || [])) {
+                        if (n.offsetTick + n.lengthTicks > patternTicks) clippedPatterns.add(entry.index);
+                        if (n.offsetTick >= patternTicks) break;
                         const isDrum = n.kind === 'DRM';
                         song.notes.push({
                             startTick:     currentTick + n.offsetTick,
-                            durationTicks: n.lengthTicks,
+                            durationTicks: Math.min(n.lengthTicks, patternTicks - n.offsetTick),
                             channel:       ch,
                             pitch:         isDrum ? null : n.pitch,
                             instrument:    'W',
@@ -181,7 +187,7 @@ export class ImtTracker extends MusicEngine {
                 }
                 // Pattern length is in rows; convert to frames at 60Hz so
                 // the timeline matches real-hardware playback duration.
-                currentTick += pat.length * speedFrames;
+                currentTick += patternTicks;
             } else if (entry.kind === 'JUMP_BACK') {
                 // Resolve the negative offset by counting back N PATTERN entries
                 const patternEntries = sequence.filter(e => e.kind === 'PATTERN');
@@ -204,6 +210,8 @@ export class ImtTracker extends MusicEngine {
             }
         }
 
+        song.metadata.imtClippedPatterns = clippedPatterns.size;
+        song.metadata.imtTimelineTicks = currentTick;
         return song;
     }
 
@@ -268,10 +276,10 @@ export class ImtTracker extends MusicEngine {
             const m = line.match(DECLE_RE);
             if (!m) continue;
             const toks = this._splitDecle(line);
-            if (toks.length < 7) continue;   // expect length + 6 channels
+            if (toks.length !== 4 && toks.length !== 7) continue;   // length + 3 or 6 channels
             patterns.push({
                 length:    this._evalNumber(toks[0]),
-                chLabels:  toks.slice(1, 7),
+                chLabels:  toks.slice(1),
             });
         }
         return patterns;
@@ -404,7 +412,7 @@ export class ImtTracker extends MusicEngine {
     // ── SongIR helpers (shared interface with the editor) ──────────────────
 
     static getTotalTicks(song) {
-        let max = 0;
+        let max = song.metadata?.imtTimelineTicks ?? 0;
         for (const n of (song.notes || [])) {
             max = Math.max(max, n.startTick + (n.durationTicks || 0));
         }
@@ -558,7 +566,7 @@ export class ImtTracker extends MusicEngine {
             ``,
             `${label}   PROC`,
             `; Song header: speed, patterns, instr, drums`,
-            `        DECLE   ${speed}, @@patterns, @@instr, @@drums`,
+            `        DECLE   ${speed - 1}, @@patterns, @@instr, @@drums`,
             ``,
             `; Sequence — single combined pattern, looping back to itself if a JUMP exists`,
             `@@sequence:`,

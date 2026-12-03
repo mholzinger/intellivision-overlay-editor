@@ -1805,6 +1805,7 @@ export class MusicEditor {
             `${label}  ·  ${melody} notes, ${drums} drums  ·  ` +
             `tempo: ${tempo} ticks/note (~${bpm} BPM)  ·  ` +
             `ROM: ~${romStr}  ·  ` +
-            `${this.engine.formatName}${position}${loopBadge}`;
+            `${this.engine.formatName}${position}${loopBadge}` +
+            (this.song?.metadata?.imtClippedPatterns ? ' · Some IMT notes exceed their pattern length and were cut off' : '');
     }
 }
